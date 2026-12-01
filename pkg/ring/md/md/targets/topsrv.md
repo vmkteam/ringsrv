@@ -36,7 +36,7 @@ nginx/angie, S.M.A.R.T., сертификаты, пакеты и уязвимо�
 | `alert.list` | `state`, `severity`, `host`, `page`, `pageSize` | события алертов, новые первыми; `state`: pending, firing, resolved |
 | `inventory.hosts` | — | ОС, ядро, число пакетов, `cveCount`/`fixableCount` по последнему аудиту |
 | `inventory.findings` | `hostname` | открытые уязвимости хоста: пакет, версия, CVE, где исправлено |
-| `botlog.search` | `filter`, `limit`, `offset` | обращения ботов к nginx: бот, URI, статус, `verifyState` |
+| `botlog.search` | `filter`, `limit`, `offset`, `sortDir` | обращения ботов к nginx: бот, URI, статус, `verifyState` |
 | `weblog.search` | `filter`, `sortDir`, `limit`, `offset` | сырые запросы к сайтам: адрес, URI, статус, время, `requestId` |
 | `weblog.summary` | `filter` | итог по выборке: сколько запросов, `avgMs`/`p50Ms`/`p95Ms`, `c2xx`…`c5xx`, `dropped` |
 | `weblog.top` | `groupBy`, `filter`, `sortBy`, `sortDir`, `limit` | та же выборка группами: кто и что в топе |
@@ -61,6 +61,7 @@ api_call(calls: [{target: "topsrv", method: "POST", path: "/api/v1/rpc/",
 {"jsonrpc":"2.0","id":1,"method":"metric.queryRange","params":{"query":"100 * (1 - avg by (instance) (rate(topsrv_cpu_seconds_total{mode=\"idle\"}[5m])))","start":"now-6h","end":"now","step":"1m"}}
 {"jsonrpc":"2.0","id":1,"method":"inventory.findings","params":{"hostname":"<host>"}}
 {"jsonrpc":"2.0","id":1,"method":"botlog.search","params":{"filter":{"from":"now-24h","statusClass":["5xx"]},"limit":100}}
+{"jsonrpc":"2.0","id":1,"method":"botlog.search","params":{"filter":{"from":"now-24h","pathPrefix":["/blog/"],"botFamily":["openai"]},"sortDir":"asc","limit":1000}}
 {"jsonrpc":"2.0","id":1,"method":"weblog.summary","params":{"filter":{"from":"now-6h","host":["<домен>"]}}}
 {"jsonrpc":"2.0","id":1,"method":"weblog.top","params":{"groupBy":"path","sortBy":"effort","filter":{"from":"now-1h","statusClass":["5xx"]},"limit":20}}
 {"jsonrpc":"2.0","id":1,"method":"weblog.networks","params":{"filter":{"from":"now-24h"},"sortBy":"uaPerIp","minIPs":20}}
@@ -132,12 +133,18 @@ topsrv_pg_replication_lag_seconds{stage="replay"}
 
 `weblog.search` отдаёт сырые события (25 полей: `remoteAddr`, `country`, `asn`,
 `networkType`, `userAgent`, `visitorId`, `ipFeeds`, `cacheStatus`, `requestId`),
-остальные четыре считают по той же выборке. Один и тот же `filter` у всех: 28 полей,
-и почти все — **массивы** (`host`, `path`, `status`, `statusClass`, `country`,
+остальные четыре считают по той же выборке. Один и тот же `filter` у всех: 26 полей,
+и почти все — **массивы** (`host`, `path`, `pathPrefix`, `status`, `statusClass`, `country`,
 `asn`, `networkType`, `botName`, `verifyState`, `visitorId`, `requestId`…), а не
 строки. Особые: `remoteAddr` берёт и адрес, и CIDR (`203.0.113.0/24`); `uaMatched` и
 `ipListed` — булевы; `requestTimeMinMs` — число. `statusClass`: `2xx`…`5xx` и
 `dropped` (444, 499 и всё выше 599 — это сайт оборвал клиента, не сайт упал).
+`pathPrefix` — начало пути без query string, как в `botlog.search`.
+
+**Бюджет `pathPrefix`.** Префикс читает путь каждого события окна, поэтому окно, в
+котором больше 100M событий, сервер отклоняет: 400 `narrow from/to or filter by host`
+(в `botlog.search` — `botFamily`). Отказ быстрый, по оценке до чтения. На крупном
+проекте это часы, а не сутки: сужайте окно или добавляйте `host`, а не убирайте префикс.
 
 - `weblog.top` — `groupBy` обязателен: `host`, `hostPath`, `path`, `pathTopSection`,
   `remoteAddr`, `asn`, `userAgent`, `country`, `status`, `platform`, `appVersion`,
@@ -193,12 +200,20 @@ topsrv не примет. Окно логов лежит иначе: `filter.fro
   против `threshold` правила по `ruleCode`.
 - **`inventory.*`, `botlog.*` и `weblog.*`** есть, только пока за ними работает ClickHouse;
   у токена на них отдельные скоупы `inventory:read`, `botlogs:read` и `weblogs:read`.
-- **`botlog.search`:** без `from`/`to` — последние сутки; `statusClass` — `2xx`…`5xx`,
-  `verifyState` — `verified`, `spoofed`, `unverified`; `host` — заголовок Host запроса,
-  `agentHostname` — машина, на которой стоит nginx. `host`, `statusClass`, `verifyState`
-  — **массивы строк**: `"host":"example.com"` даёт `-32602`. Фильтров по URI и боту нет:
-  незнакомые поля (`uri`, `botFamily`) молча игнорируются, ответ выглядит как «всё
-  подряд» — сужайте окно и отбирайте по `uri`/`botName` через `jq`. Ответ —
-  `{events, total}`, время события в поле `time`; `limit` до 500, дальше `offset`.
+- **`botlog.search`:** без `from`/`to` — последние сутки; `host` — заголовок Host запроса,
+  `agentHostname` — машина, на которой стоит nginx. Все фильтры — **массивы**,
+  `"host":"example.com"` даёт `-32602`: `botFamily`, `botName` (в нижнем регистре:
+  `gptbot`, `googlebot-smartphone`), `host`, `path` (целиком, без query string),
+  `pathPrefix`, `pathTopSection`, `status` (точный код), `statusClass` (`2xx`…`5xx`,
+  `dropped`), `remoteAddr` (IP или IPv4 CIDR), `country`, `verifyState` (`verified`,
+  `spoofed`, `unverified`). `pathPrefix` — начало пути: `/blog/2026/` отделит статьи года
+  от `/blog/tags/`, а `pathTopSection` — нет, первый сегмент у них общий. Подстроки и
+  регулярок по URI нет. На окне больше 100M событий `pathPrefix` даёт 400 — режьте
+  период или добавьте `botFamily`. Незнакомое поле (`uri`, `url`, `path_prefix`) молча
+  игнорируется, и ответ выглядит как «всё подряд»; регистр букв в имени не важен.
+  Ответ — `{events, total}`, время события в поле `time`; `limit` до 1000, `sortDir` —
+  `desc` (по умолчанию) или `asc`.
+  Долгий период выгружайте окнами по суткам, а не глубоким `offset`: каждый его шаг
+  заново сканирует выборку.
 - **Лимиты:** 60 запросов в минуту на токен, burst 20. На `rate_limited` подождите
   минуту, а не повторяйте сразу.
