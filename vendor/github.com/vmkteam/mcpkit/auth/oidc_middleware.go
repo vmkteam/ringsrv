@@ -18,7 +18,7 @@ func (v *Verifier) Middleware(next http.Handler, logger embedlog.Logger) http.Ha
 		if token == "" {
 			m.WithLabelValues(resultMissing).Inc()
 			logger.Error(r.Context(), "mcp oidc auth missing token", "remote", r.RemoteAddr)
-			w.Header().Set("WWW-Authenticate", v.wwwAuthenticate(""))
+			w.Header().Set("WWW-Authenticate", v.wwwAuthenticate(ErrMissingToken))
 			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
@@ -36,11 +36,16 @@ func (v *Verifier) Middleware(next http.Handler, logger embedlog.Logger) http.Ha
 			case errors.Is(err, ErrExpiredToken):
 				result, public = resultExpired, "token expired"
 			case errors.Is(err, ErrNoRoles):
+				// RFC 6750 would say insufficient_scope here, and the challenge
+				// says invalid_token on purpose: MCP clients answer
+				// insufficient_scope with a step-up login, and no scope grants a
+				// role the user does not have, so the client would loop through
+				// logins. Check what clients do before changing it.
 				result, status, public = resultForbidden, http.StatusForbidden, "insufficient permissions"
 			}
 			m.WithLabelValues(result).Inc()
 			logger.Error(r.Context(), "mcp oidc auth failed", "remote", r.RemoteAddr, "err", err.Error())
-			w.Header().Set("WWW-Authenticate", v.wwwAuthenticate(`error="invalid_token"`))
+			w.Header().Set("WWW-Authenticate", v.wwwAuthenticate(err))
 			http.Error(w, public, status)
 			return
 		}
@@ -55,13 +60,13 @@ func (v *Verifier) Middleware(next http.Handler, logger embedlog.Logger) http.Ha
 	})
 }
 
-func (v *Verifier) wwwAuthenticate(extra string) string {
+// wwwAuthenticate is the challenge for a failed request: the same parameters
+// as the api-key store, after resource_metadata when it is configured and
+// after the issuer as the realm when it is not.
+func (v *Verifier) wwwAuthenticate(err error) string {
 	head := `Bearer realm="` + v.cfg.Issuer + `"`
 	if v.cfg.ResourceMetadataURL != "" {
 		head = `Bearer resource_metadata="` + v.cfg.ResourceMetadataURL + `"`
 	}
-	if extra != "" {
-		head += ", " + extra
-	}
-	return head
+	return challenge(head, err)
 }

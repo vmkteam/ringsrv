@@ -239,6 +239,24 @@ func TestManager_Query(t *testing.T) {
 		assert.ElementsMatch(t, []string{"columns", "rows", "truncated", "rows_returned", "elapsed_ms"}, ferr.Keys)
 	})
 
+	t.Run("each cell is written by its column's type", func(t *testing.T) {
+		t.Parallel()
+		msk := time.FixedZone("MSK", 3*3600)
+		day := time.Date(2026, 11, 30, 0, 0, 0, 0, msk)
+		at := time.Date(2026, 12, 1, 12, 0, 0, 0, msk)
+		c := dbqtest.New(func(dbq.Statement) (*dbq.Result, error) {
+			return &dbq.Result{
+				Columns: []dbq.Column{{Name: "kind", Type: "String"}, {Name: "day", Type: "Date"}, {Name: "at", Type: "Nullable(DateTime('Europe/Moscow'))"}},
+				Rows:    [][]any{{"scan", day, &at}},
+			}, nil
+		})
+		m := proven(t, c, dbq.Target{Driver: target.DriverClickHouse})
+		ans, ferr := m.Query(t.Context(), "pg", dbq.Request{SQL: "SELECT kind, day, at FROM events", JQ: ".rows"})
+		require.Nil(t, ferr)
+		assert.Equal(t, []any{[]any{"scan", "2026-11-30", "2026-12-01T12:00:00+03:00"}}, ans.Data,
+			"a Date is its day, not the evening before in UTC, and a DateTime keeps the column's zone")
+	})
+
 	t.Run("size limit cuts the encoded text", func(t *testing.T) {
 		t.Parallel()
 		m := proven(t, dbqtest.New(dbqtest.Rows(100)), dbq.Target{MaxBytes: 200})

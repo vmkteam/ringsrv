@@ -226,8 +226,8 @@ func (p *Pack) Read(t Topic) ([]byte, string, error) {
 // Section is the first segment of a topic's path — what the metrics count by:
 // a label per file would have no bound.
 func Section(name string) string {
-	if i := strings.IndexByte(name, '/'); i >= 0 {
-		return name[:i]
+	if before, _, ok := strings.Cut(name, "/"); ok {
+		return before
 	}
 	return "."
 }
