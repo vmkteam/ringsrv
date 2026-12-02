@@ -169,6 +169,41 @@ func publicAuthError(err error) string {
 	}
 }
 
+// expiredDescription is the error_description of the challenge for a token
+// that has run out. It is a contract, not prose: clients tell "refresh and
+// retry" from "this token will never pass" by looking for "expir" in it,
+// case-insensitively, so the word must stay.
+const expiredDescription = "token expired"
+
+// challengeParams is what follows the realm or resource_metadata in
+// WWW-Authenticate after a failed authentication. The header is the place a
+// client reads programmatically (RFC 6750 §3.1), and the body is for people.
+// A request without a token gets no error code at all — RFC 6750 §3.1 says it
+// SHOULD NOT. Every other failure is invalid_token, and an expired token says
+// so in error_description; without it an expired token and a forged one look
+// the same to the client.
+//
+// Only constants go here, never err.Error(): the error carries the roles and
+// groups of the token and the audience this server expects.
+func challengeParams(err error) string {
+	switch {
+	case errors.Is(err, ErrMissingToken):
+		return ""
+	case errors.Is(err, ErrExpiredToken):
+		return `error="invalid_token", error_description="` + expiredDescription + `"`
+	default:
+		return `error="invalid_token"`
+	}
+}
+
+// challenge joins the head of WWW-Authenticate with the parameters for err.
+func challenge(head string, err error) string {
+	if params := challengeParams(err); params != "" {
+		return head + ", " + params
+	}
+	return head
+}
+
 // Middleware enforces api-key auth on the wrapped handler. An empty keystore
 // is a no-op. The zero embedlog.Logger is a working no-op too.
 //
@@ -185,7 +220,7 @@ func (s *Store) Middleware(next http.Handler, logger embedlog.Logger) http.Handl
 		p, err := s.Authenticate(token, time.Now())
 		if err != nil {
 			logger.Error(r.Context(), "mcp auth failed", "remote", r.RemoteAddr, "err", err.Error())
-			w.Header().Set("WWW-Authenticate", `Bearer realm="`+s.realm+`"`)
+			w.Header().Set("WWW-Authenticate", challenge(`Bearer realm="`+s.realm+`"`, err))
 			// The "auth: " prefix names this package to a reader of the log and
 			// says nothing to a caller, so what goes over the wire is the plain
 			// outcome. Expired is told apart from invalid on purpose: a client

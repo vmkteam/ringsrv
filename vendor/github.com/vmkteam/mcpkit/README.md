@@ -319,6 +319,15 @@ token`, `token expired`, `insufficient permissions`. The roles the token carried
 and the audience this server expects go to the log, where the operator is; the
 caller gets neither.
 
+A client reads the reason from `WWW-Authenticate`, not from the body, and both
+middlewares — OIDC and api keys — say it the same way. No token: no `error`
+parameter (RFC 6750 §3.1). A token that did not pass: `error="invalid_token"`.
+A token that has expired: `error="invalid_token", error_description="token
+expired"` — that is what tells a client to refresh instead of giving up, and
+clients look for "expir" in the description, so the wording is a contract. A
+403 for missing roles keeps `invalid_token` rather than `insufficient_scope`:
+clients answer the latter with a step-up login that no scope can satisfy.
+
 **RFC 9728.** `ProtectedResource{}.Handler()` is what a client fetches after a
 401 to find the authorization server. Without an `Issuer` it answers 404 rather
 than a document with an empty list: the document says "this resource is

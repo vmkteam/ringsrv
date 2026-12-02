@@ -301,8 +301,8 @@ func (c *checker) checkLinks(f textFile) {
 			continue
 		}
 		seen[rel] = true
-		if strings.HasSuffix(rel, "/") {
-			if !c.dirs[strings.TrimSuffix(rel, "/")] {
+		if before, ok := strings.CutSuffix(rel, "/"); ok {
+			if !c.dirs[before] {
 				c.failf(f.rel, "link %s%s names a directory the pack does not have", c.p.opts.URIScheme, rel)
 			}
 			continue

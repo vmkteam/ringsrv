@@ -40,7 +40,12 @@ func (m *Manager) shape(ctx context.Context, e *entry, req Request, res *Result,
 	for i, row := range res.Rows {
 		b.Rows[i] = make([]any, len(row))
 		for j, v := range row {
-			b.Rows[i][j] = Normalize(v)
+			// The column type decides how a time is written: a Date is its day.
+			var dbType string
+			if j < len(res.Columns) {
+				dbType = res.Columns[j].Type
+			}
+			b.Rows[i][j] = NormalizeAs(v, dbType)
 		}
 	}
 	raw, err := json.Marshal(b)
